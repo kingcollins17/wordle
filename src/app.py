@@ -8,7 +8,7 @@ import os
 
 from .firebase_admin_setup import *
 from src.core.api_tags import APITags
-from src.database.db_connection_manager import startup_db
+from src.database.db_connection_manager import startup_db, shutdown_db
 
 
 from src.core.env import (
@@ -34,13 +34,13 @@ async def lifespan(app: FastAPI):
         # Initialize environment first
         env = initialize_environment()
         logger.info("Environment initialized successfully")
-        logger.info(f"MySQL: {env.db_host}:{env.db_port}/{env.db_name}")
+        logger.info(f"PostgreSQL: {env.db_host}:{env.db_port}/{env.db_name}")
         logger.info(f"Redis: {env.redis_host}:{env.redis_port}/{env.redis_db}")
 
-        # Initialize MySQL connection pool with environment
+        # Initialize PostgreSQL connection pool with environment
         await startup_db()
         setup_firebase()
-        logger.info("MySQL connection pool initialized")
+        logger.info("PostgreSQL connection pool initialized")
 
         # Start WebSocket message cache cleanup background task
         websocket_manager.start_cleanup_task()
@@ -61,6 +61,7 @@ async def lifespan(app: FastAPI):
     # Shutdown
     try:
         await websocket_manager.stop_cleanup_task()
+        await shutdown_db()
     except Exception as e:
         logger.error(f"Shutdown error: {e}")
 

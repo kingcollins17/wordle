@@ -39,7 +39,7 @@ var/
 *.egg
 pip-wheel-metadata/
 share/python-wheels/
-
+wordle-db-export
 # PyInstaller
 *.manifest
 *.spec

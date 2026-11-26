@@ -13,8 +13,8 @@ from .query_options import QueryOptions
 
 async def _get_async_session_dependency() -> AsyncGenerator[AsyncSession, None]:
     # pyrefly: ignore [missing-import]
-    from src.database.db_connection_manager import get_mysql_manager
-    manager = get_mysql_manager()
+    from src.database.db_connection_manager import get_db_manager
+    manager = get_db_manager()
     async with manager.session() as session:
         yield session
 

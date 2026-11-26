@@ -7,7 +7,7 @@ from sqlalchemy import func
 from fastapi import Depends
 
 from src.core.models.word import Word
-from src.database.db_connection_manager import get_async_session, get_mysql_manager
+from src.database.db_connection_manager import get_async_session, get_db_manager
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ class WordService:
         if sess is not None:
             return await self._get_random_with_session(sess, length=length, count=count)
         else:
-            manager = get_mysql_manager()
+            manager = get_db_manager()
             async with manager.session() as db_session:
                 return await self._get_random_with_session(db_session, length=length, count=count)
 

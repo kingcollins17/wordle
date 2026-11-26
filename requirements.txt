@@ -7,6 +7,7 @@ annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.14.2
 asyncmy==0.2.14
+asyncpg==0.32.0
 attrs==26.1.0
 black==26.5.1
 CacheControl==0.14.4

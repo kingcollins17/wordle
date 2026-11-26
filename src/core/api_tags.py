@@ -11,7 +11,4 @@ class APITags:
     ADMIN = "Admin"
     STATS = "Stats"
     STORE = "Store"
-    FRIENDS = "Friends"
-
-    CHALLENGES = "Challenges"
     REWARDS = "Rewards"

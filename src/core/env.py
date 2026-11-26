@@ -21,12 +21,14 @@ class Environment(BaseSettings):
         case_sensitive=False,
     )
 
-    # MySQL config
+    # PostgreSQL config
+    database_url: Optional[str] = Field(default=None, validation_alias="DATABASE_URL")
     db_host: Optional[str] = Field(default=None, validation_alias="DB_HOST")
-    db_port: int = Field(default=3306, validation_alias="DB_PORT")
+    db_port: int = Field(default=5432, validation_alias="DB_PORT")
     db_user: Optional[str] = Field(default=None, validation_alias="DB_USER")
     db_password: Optional[str] = Field(default="", validation_alias="DB_PASSWORD")
     db_name: Optional[str] = Field(default=None, validation_alias="DB_NAME")
+    db_ssl: Optional[str] = Field(default=None, validation_alias="DB_SSL")
 
     # Redis config (optional)
     redis_host: Optional[str] = Field(default=None, validation_alias="REDIS_HOST")
@@ -96,13 +98,15 @@ class Environment(BaseSettings):
             "Firebase credentials not found in FIREBASE_CREDENTIALS env variable or JSON file."
         )
 
-    def get_mysql_config(self) -> dict:
+    def get_postgres_config(self) -> dict:
         return {
+            "url": self.database_url,
             "host": self.db_host,
             "port": self.db_port,
             "user": self.db_user,
             "password": self.db_password,
             "db": self.db_name,
+            "ssl": self.db_ssl,
         }
 
     def get_gemini_config(self) -> dict:
@@ -126,7 +130,7 @@ class Environment(BaseSettings):
 
     def __str__(self):
         return (
-            f"MySQL -> Host: {self.db_host}, Port: {self.db_port}, User: {self.db_user}, DB: {self.db_name}\n"
+            f"PostgreSQL -> Host: {self.db_host}, Port: {self.db_port}, User: {self.db_user}, DB: {self.db_name}\n"
             f"Redis -> Host: {self.redis_host}, Port: {self.redis_port}, URL: {self.redis_url}\n"
             f"Firebase Credentials -> {'set in env' if self.firebase_credentials else 'not set'}"
         )

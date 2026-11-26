@@ -7,7 +7,7 @@ from fastapi import Depends
 from src.core.models.reward import Reward
 from src.core.models.user import User
 from src.core.utils.time import get_current_time
-from src.database.db_connection_manager import get_async_session, get_mysql_manager
+from src.database.db_connection_manager import get_async_session, get_db_manager
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +168,7 @@ class RewardService:
         if sess is not None:
             return await sess.get(Reward, reward_id)
         else:
-            manager = get_mysql_manager()
+            manager = get_db_manager()
             async with manager.session() as db_session:
                 return await db_session.get(Reward, reward_id)
 

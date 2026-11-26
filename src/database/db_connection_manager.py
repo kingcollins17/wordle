@@ -1,9 +1,11 @@
 import asyncio
 import logging
-from typing import Optional, AsyncGenerator
 from contextlib import asynccontextmanager
+from typing import Any, AsyncGenerator, Dict, Optional, Tuple
+from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from fastapi import Depends
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     async_sessionmaker,
@@ -12,14 +14,14 @@ from sqlalchemy.ext.asyncio import (
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..core.env import Environment, get_env, APP_CONFIG
+from ..core.env import Environment, get_env
 
 logger = logging.getLogger(__name__)
 
 
 class DBConnectionManager:
     """
-    SQLAlchemy / SQLModel Async Engine and Session Manager for MySQL database.
+    SQLAlchemy / SQLModel Async Engine and Session Manager for PostgreSQL database.
     """
 
     def __init__(self, env: Environment):
@@ -28,26 +30,75 @@ class DBConnectionManager:
         self.session_maker: Optional[async_sessionmaker[AsyncSession]] = None
         self._lock = asyncio.Lock()
 
+    def _get_engine_url_and_connect_args(self) -> Tuple[str, Dict[str, Any]]:
+        """
+        Construct postgresql+asyncpg URL and connect_args (handling sslmode for asyncpg).
+        """
+        connect_args: Dict[str, Any] = {}
+
+        if self.env.database_url:
+            raw_url = self.env.database_url.strip()
+            if raw_url.startswith("postgres://"):
+                raw_url = "postgresql+asyncpg://" + raw_url[len("postgres://"):]
+            elif raw_url.startswith("postgresql://"):
+                raw_url = "postgresql+asyncpg://" + raw_url[len("postgresql://"):]
+
+            parsed = urlparse(raw_url)
+            query_params = parse_qs(parsed.query, keep_blank_values=True)
+
+            sslmode_vals = query_params.pop("sslmode", None)
+            if sslmode_vals:
+                sslmode = sslmode_vals[0].lower()
+                if sslmode == "disable":
+                    connect_args["ssl"] = False
+                else:
+                    connect_args["ssl"] = sslmode
+
+            new_query = urlencode(query_params, doseq=True)
+            clean_url = urlunparse(parsed._replace(query=new_query))
+        else:
+            clean_url = (
+                f"postgresql+asyncpg://{self.env.db_user}:{self.env.db_password}"
+                f"@{self.env.db_host}:{self.env.db_port}/{self.env.db_name}"
+            )
+
+        if "ssl" not in connect_args and self.env.db_ssl:
+            ssl_val = self.env.db_ssl.strip().lower()
+            connect_args["ssl"] = False if ssl_val == "disable" else ssl_val
+
+        return clean_url, connect_args
+
     def get_database_url(self) -> str:
-        """Construct mysql+aiomysql URL for SQLAlchemy/SQLModel."""
-        return (
-            f"mysql+aiomysql://{self.env.db_user}:{self.env.db_password}"
-            f"@{self.env.db_host}:{self.env.db_port}/{self.env.db_name}?charset=utf8mb4"
-        )
+        """Construct postgresql+asyncpg URL for SQLAlchemy/SQLModel."""
+        url, _ = self._get_engine_url_and_connect_args()
+        return url
 
     async def ensure_database_exists(self):
-        """Create MySQL database if it does not exist."""
-        if not self.env.db_name:
+        """Create PostgreSQL database if it does not exist (when using host/port/name)."""
+        if self.env.database_url or not self.env.db_name:
             return
+        if self.env.db_name in ("postgres", "defaultdb"):
+            return
+
+        _, connect_args = self._get_engine_url_and_connect_args()
         server_url = (
-            f"mysql+aiomysql://{self.env.db_user}:{self.env.db_password}"
-            f"@{self.env.db_host}:{self.env.db_port}/?charset=utf8mb4"
+            f"postgresql+asyncpg://{self.env.db_user}:{self.env.db_password}"
+            f"@{self.env.db_host}:{self.env.db_port}/postgres"
         )
         try:
-            temp_engine = create_async_engine(server_url, isolation_level="AUTOCOMMIT")
+            temp_engine = create_async_engine(
+                server_url,
+                isolation_level="AUTOCOMMIT",
+                connect_args=connect_args,
+            )
             async with temp_engine.connect() as conn:
-                from sqlalchemy import text
-                await conn.execute(text(f"CREATE DATABASE IF NOT EXISTS `{self.env.db_name}` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"))
+                res = await conn.execute(
+                    text("SELECT 1 FROM pg_database WHERE datname = :name"),
+                    {"name": self.env.db_name},
+                )
+                if res.scalar() is None:
+                    safe_name = self.env.db_name.replace('"', '""')
+                    await conn.execute(text(f'CREATE DATABASE "{safe_name}"'))
             await temp_engine.dispose()
         except Exception as e:
             logger.warning(f"Could not auto-create database `{self.env.db_name}`: {e}")
@@ -58,13 +109,14 @@ class DBConnectionManager:
             async with self._lock:
                 if self.engine is None:
                     await self.ensure_database_exists()
-                    db_url = self.get_database_url()
+                    db_url, connect_args = self._get_engine_url_and_connect_args()
                     self.engine = create_async_engine(
                         db_url,
                         echo=False,
                         pool_size=10,
                         max_overflow=20,
                         pool_recycle=3600,
+                        connect_args=connect_args,
                     )
                     self.session_maker = async_sessionmaker(
                         bind=self.engine,
@@ -82,11 +134,10 @@ class DBConnectionManager:
 
         if self.engine is None:
             await self.initialize()
-        assert self.engine is not None, 'Engine should not be None'
+        assert self.engine is not None, "Engine should not be None"
         async with self.engine.begin() as conn:
             await conn.run_sync(SQLModel.metadata.create_all)
         logger.info("All SQLModel database tables created successfully")
-
 
     async def get_session(self) -> AsyncSession:
         """Create a new AsyncSession."""
@@ -117,21 +168,25 @@ class DBConnectionManager:
 
 
 # Singleton instance
-_mysql_manager: Optional[DBConnectionManager] = None
+_db_manager: Optional[DBConnectionManager] = None
 
 
-def get_mysql_manager(env: Optional[Environment]=Depends(get_env)) -> DBConnectionManager:
-    global _mysql_manager
-    if _mysql_manager is None:
+def get_db_manager(env: Optional[Environment] = Depends(get_env)) -> DBConnectionManager:
+    global _db_manager
+    if _db_manager is None:
         if env is None or not isinstance(env, Environment):
             from ..core.env import get_env as _fetch_env
             env = _fetch_env()
-        _mysql_manager = DBConnectionManager(env)
-    return _mysql_manager
+        _db_manager = DBConnectionManager(env)
+    return _db_manager
+
+
+# Alias for backward compatibility
+get_mysql_manager = get_db_manager
 
 
 async def get_async_session(
-    manager: DBConnectionManager = Depends(get_mysql_manager),
+    manager: DBConnectionManager = Depends(get_db_manager),
 ) -> AsyncGenerator[AsyncSession, None]:
     """FastAPI dependency function that yields an instance of AsyncSession per request."""
     async with manager.session() as session:
@@ -144,22 +199,21 @@ get_db_session = get_async_session
 
 async def create_db_and_tables():
     """Module-level function to create all registered SQLModel tables."""
-    manager = get_mysql_manager()
+    manager = get_db_manager()
     await manager.create_db_and_tables()
 
 
 async def startup_db():
-    """Initialize MySQL AsyncEngine and create database tables on startup."""
+    """Initialize PostgreSQL AsyncEngine and create database tables on startup."""
     env = Environment()
-    manager = get_mysql_manager(env)
+    manager = get_db_manager(env)
     await manager.initialize()
     await manager.create_db_and_tables()
 
 
 async def shutdown_db():
-    """Close MySQL AsyncEngine on shutdown."""
-    global _mysql_manager
-    if _mysql_manager:
-        await _mysql_manager.close()
-        _mysql_manager = None
-
+    """Close PostgreSQL AsyncEngine on shutdown."""
+    global _db_manager
+    if _db_manager:
+        await _db_manager.close()
+        _db_manager = None
